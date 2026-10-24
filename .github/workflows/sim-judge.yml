@@ -1,0 +1,89 @@
+# 「비슷한 옷」 사진 채점(2026-12-05) — scripts/sim_judge.py 머리말.
+# 손으로만 돈다. 비용이 드는 판이라 max_usd 를 넘을 것 같으면 보내지 않고 끝난다.
+# 필요한 것: Settings → Secrets and variables → Actions 에 ANTHROPIC_API_KEY.
+name: sim-judge
+
+on:
+  workflow_dispatch:
+    inputs:
+      list:
+        description: "채점할 목록(데이터 저장소 안 경로)"
+        required: true
+      prompt:
+        description: "채점 기준 글(데이터 저장소 안 경로)"
+        required: true
+      max_usd:
+        description: "어림 비용이 이 달러를 넘으면 보내지 않는다"
+        required: false
+        default: "10"
+      model:
+        description: "모델"
+        required: false
+        default: "claude-opus-5-5"
+      effort:
+        description: "effort (low · medium · high)"
+        required: false
+        default: "medium"
+      name:
+        description: "결과 파일 이름 꼬리"
+        required: false
+        default: "judge"
+      lengths:
+        description: "true 면 사진 옆에 사이즈표 총장(cm)을 적어 준다"
+        required: false
+        default: "false"
+
+env:
+  DATA_BRANCH: crawl/cafe24-full-catalog
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-judge-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  judge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    defaults:
+      run:
+        working-directory: work
+    steps:
+      - uses: actions/checkout@v4
+      - name: 데이터 저장소(비공개) 받기
+        uses: ./.github/actions/data-repo
+        with:
+          token: ${{ secrets.DATA_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 설치
+        run: pip install -q anthropic pillow requests
+      - name: 채점
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LIST: ${{ inputs.list }}
+          PROMPT: ${{ inputs.prompt }}
+          MAX_USD: ${{ inputs.max_usd }}
+          MODEL: ${{ inputs.model }}
+          EFFORT: ${{ inputs.effort }}
+          NAME: ${{ inputs.name }}
+          LENGTHS: ${{ inputs.lengths }}
+        run: |
+          extra=""; [ "$LENGTHS" = "true" ] && extra="--lengths"
+          python -u scripts/sim_judge.py --list "$LIST" --prompt "$PROMPT" --max-usd "$MAX_USD" --model "$MODEL" --effort "$EFFORT" --name "$NAME" --hours 4.5 $extra
+      - name: 결과 커밋
+        if: always()
+        shell: bash
+        run: |
+          git add data/eval/ data/llm/sim_judge/ 2>/dev/null || true
+          git diff --cached --quiet && { echo "올릴 것 없음"; exit 0; }
+          git commit -qm "비슷한 옷 사진 채점 ${{ inputs.name }} (Actions)"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase --autostash origin "$DATA_BRANCH" && git push -q && exit 0
+            git rebase --abort 2>/dev/null || true
+            sleep $((10 + RANDOM % 30))
+          done
+          exit 1
